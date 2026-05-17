@@ -1,0 +1,336 @@
+// Bonsai Case — database schema
+// Review this file before running: npm run prisma:migrate
+//
+// Field order: scalar properties → blank line → relation + foreign key pairs (one group per line break)
+
+generator client {
+  provider        = "prisma-client"
+  output          = "../src/generated/prisma"
+  previewFeatures = ["postgresqlExtensions"] // Added for pgvector support
+}
+
+datasource db {
+  provider   = "postgresql"
+  extensions = [vector]
+}
+
+// -----------------------------------------------------------------------------
+// Enums
+// -----------------------------------------------------------------------------
+
+enum AnalysisStatus {
+  pending
+  parsing
+  indexing
+  checking
+  completed
+  failed
+
+  @@map("analysis_status")
+}
+
+enum UploadedFileType {
+  annual_account_pdf
+
+  @@map("uploaded_file_type")
+}
+
+enum CheckResultStatus {
+  satisfied
+  not_satisfied
+  undetermined
+
+  @@map("check_result_status")
+}
+
+enum AiProvider {
+  google
+  openai
+  anthropic
+  azure
+  groq
+  ollama
+
+  @@map("ai_provider")
+}
+
+enum AiRunStatus {
+  queued
+  running
+  succeeded
+  failed
+
+  @@map("ai_run_status")
+}
+
+// -----------------------------------------------------------------------------
+// Better Auth
+// -----------------------------------------------------------------------------
+
+model User {
+  id            String   @id
+  name          String
+  email         String
+  emailVerified Boolean  @default(false) @map("email_verified")
+  image         String?
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  sessions Session[]
+  accounts Account[]
+  analyses Analysis[]
+  settings UserSettings?
+
+  @@unique([email])
+  @@map("user")
+}
+
+model UserSettings {
+  id             String   @id @default(cuid())
+  checkItemLimit Int?     @map("check_item_limit")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  user   User   @relation(fields: [userID], references: [id], onDelete: Cascade)
+  userID String @unique @map("user_id")
+
+  @@map("user_settings")
+}
+
+model Session {
+  id        String   @id
+  expiresAt DateTime @map("expires_at")
+  token     String
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  ipAddress String?  @map("ip_address")
+  userAgent String?  @map("user_agent")
+
+  user   User   @relation(fields: [userID], references: [id], onDelete: Cascade)
+  userID String @map("user_id")
+
+  @@unique([token])
+  @@index([userID])
+  @@map("session")
+}
+
+model Account {
+  id                    String    @id
+  accountID             String    @map("account_id")
+  providerID            String    @map("provider_id")
+  accessToken           String?   @map("access_token") @db.Text // Changed to Text for long JWTs
+  refreshToken          String?   @map("refresh_token") @db.Text // Changed to Text
+  idToken               String?   @map("id_token") @db.Text // Changed to Text
+  accessTokenExpiresAt  DateTime? @map("access_token_expires_at")
+  refreshTokenExpiresAt DateTime? @map("refresh_token_expires_at")
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now()) @map("created_at")
+  updatedAt             DateTime  @updatedAt @map("updated_at")
+
+  user   User   @relation(fields: [userID], references: [id], onDelete: Cascade)
+  userID String @map("user_id")
+
+  @@unique([providerID, accountID])
+  @@index([userID])
+  @@map("account")
+}
+
+model Verification {
+  id         String    @id
+  identifier String
+  value      String
+  expiresAt  DateTime  @map("expires_at")
+  createdAt  DateTime? @default(now()) @map("created_at")
+  updatedAt  DateTime? @updatedAt @map("updated_at")
+
+  @@index([identifier])
+  @@map("verification")
+}
+
+// -----------------------------------------------------------------------------
+// Domain
+// -----------------------------------------------------------------------------
+
+model Analysis {
+  id                  String         @id @default(cuid())
+  status              AnalysisStatus @default(pending)
+  title               String?
+  checklistVersion    String?        @map("checklist_version")
+  checklistSourceName String?        @map("checklist_source_name")
+  errorMessage        String?        @map("error_message")
+  createdAt           DateTime       @default(now()) @map("created_at")
+  updatedAt           DateTime       @updatedAt @map("updated_at")
+
+  user   User   @relation(fields: [userID], references: [id], onDelete: Cascade)
+  userID String @map("user_id")
+
+  uploadedFiles  UploadedFile[]
+  checklistItems ChecklistItem[]
+  checkResults   CheckResult[]
+  aiRuns         AiRun[]
+  
+  // Note: DocumentPage and DocumentChunk relations removed here. 
+  // They are now accessed hierarchically via UploadedFile.
+
+  @@index([userID])
+  @@index([status])
+  @@index([createdAt])
+  @@map("analysis")
+}
+
+model UploadedFile {
+  id               String           @id @default(cuid())
+  type             UploadedFileType
+  storageKey       String           @map("storage_key")
+  originalFileName String           @map("original_file_name")
+  mimeType         String           @map("mime_type")
+  sizeBytes        Int              @map("size_bytes")
+  checksum         String?
+  createdAt        DateTime         @default(now()) @map("created_at")
+
+  analysis   Analysis @relation(fields: [analysisID], references: [id], onDelete: Cascade)
+  analysisID String   @map("analysis_id")
+
+  documentPages DocumentPage[] // Added relation to fix data hierarchy
+
+  @@index([analysisID])
+  @@index([type])
+  @@map("uploaded_file")
+}
+
+model ChecklistItem {
+  id              String   @id @default(cuid())
+  rowIndex        Int      @map("row_index")
+  requirementCode String?  @map("requirement_code")
+  description     String
+  companyType     String   @map("company_type")
+  rawRowData      Json?    @map("raw_row_data")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  analysis   Analysis @relation(fields: [analysisID], references: [id], onDelete: Cascade)
+  analysisID String   @map("analysis_id")
+
+  checkResults CheckResult[]
+  aiRuns       AiRun[] // Added back-relation for AiRun
+
+  @@index([analysisID])
+  @@index([rowIndex])
+  @@map("checklist_item")
+}
+
+model DocumentPage {
+  id         String   @id @default(cuid())
+  pageNumber Int      @map("page_number")
+  content    String   @db.Text
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  // Linked to UploadedFile instead of Analysis
+  uploadedFile   UploadedFile @relation(fields: [uploadedFileID], references: [id], onDelete: Cascade)
+  uploadedFileID String       @map("uploaded_file_id")
+
+  chunks DocumentChunk[]
+
+  @@unique([uploadedFileID, pageNumber]) // Updated constraint 
+  @@index([uploadedFileID])
+  @@map("document_page")
+}
+
+model DocumentChunk {
+  id          String   @id @default(cuid())
+  chunkIndex  Int      @map("chunk_index")
+  pageNumber  Int      @map("page_number")
+  startOffset Int?     @map("start_offset")
+  endOffset   Int?     @map("end_offset")
+  content     String   @db.Text
+  
+  // Replaced Json? with native pgvector type. (Change 1536 based on your embedding model)
+  embedding   Unsupported("vector(1536)")? 
+  
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  documentPage   DocumentPage @relation(fields: [documentPageID], references: [id], onDelete: Cascade)
+  documentPageID String       @map("document_page_id")
+
+  evidenceReferences EvidenceReference[]
+
+  @@index([documentPageID])
+  @@index([pageNumber])
+  @@map("document_chunk")
+}
+
+model CheckResult {
+  id         String            @id @default(cuid())
+  status     CheckResultStatus
+  reasoning  String            @db.Text
+  confidence Float             @db.Real // Changed to Real for standard AI confidence values
+  createdAt  DateTime          @default(now()) @map("created_at")
+  updatedAt  DateTime          @updatedAt @map("updated_at")
+
+  checklistItem   ChecklistItem @relation(fields: [checklistItemID], references: [id], onDelete: Cascade)
+  checklistItemID String        @map("checklist_item_id")
+
+  analysis   Analysis @relation(fields: [analysisID], references: [id], onDelete: Cascade)
+  analysisID String   @map("analysis_id")
+
+  aiRun   AiRun?  @relation(fields: [aiRunID], references: [id], onDelete: SetNull)
+  aiRunID String? @map("ai_run_id")
+
+  evidenceReferences EvidenceReference[]
+
+  @@unique([checklistItemID])
+  @@index([analysisID])
+  @@index([status])
+  @@index([aiRunID])
+  @@map("check_result")
+}
+
+model EvidenceReference {
+  id          String   @id @default(cuid())
+  pageNumber  Int      @map("page_number")
+  quote       String   @db.Text
+  startOffset Int?     @map("start_offset")
+  endOffset   Int?     @map("end_offset")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  checkResult   CheckResult @relation(fields: [checkResultID], references: [id], onDelete: Cascade)
+  checkResultID String      @map("check_result_id")
+
+  documentChunk   DocumentChunk @relation(fields: [documentChunkID], references: [id], onDelete: Cascade)
+  documentChunkID String        @map("document_chunk_id")
+
+  @@index([checkResultID])
+  @@index([documentChunkID])
+  @@map("evidence_reference")
+}
+
+model AiRun {
+  id              String      @id @default(cuid())
+  provider        AiProvider
+  model           String
+  promptVersion   String      @map("prompt_version")
+  status          AiRunStatus @default(queued)
+  inputTokens     Int?        @map("input_tokens")
+  outputTokens    Int?        @map("output_tokens")
+  latencyMs       Int?        @map("latency_ms")
+  errorMessage    String?     @map("error_message") @db.Text
+  requestPayload  Json?       @map("request_payload")
+  responsePayload Json?       @map("response_payload")
+  createdAt       DateTime    @default(now()) @map("created_at")
+  completedAt     DateTime?   @map("completed_at")
+
+  analysis   Analysis @relation(fields: [analysisID], references: [id], onDelete: Cascade)
+  analysisID String   @map("analysis_id")
+
+  // Added the missing explicit relation mapping
+  checklistItem   ChecklistItem? @relation(fields: [checklistItemID], references: [id], onDelete: SetNull)
+  checklistItemID String?        @map("checklist_item_id")
+
+  checkResults CheckResult[]
+
+  @@index([analysisID])
+  @@index([checklistItemID])
+  @@index([status])
+  @@index([createdAt])
+  @@map("ai_run")
+}
